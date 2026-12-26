@@ -1673,6 +1673,9 @@ export default function App() {
   );
 
   const handleCloseActiveMedia = useCallback(() => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => undefined);
+    }
     if (videoRef.current) {
       videoRef.current.pause();
     }
@@ -2484,6 +2487,7 @@ export default function App() {
             onToggleLoop={() => setIsLooping((l) => !l)}
             onOpenFilePicker={handleOpenFilePicker}
             onOpenFolderPicker={handleOpenFolderPicker}
+            onCloseMedia={handleCloseActiveMedia}
             onTimeUpdate={(t) => {
               if (
                 abLoop.enabled &&

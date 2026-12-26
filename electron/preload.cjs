@@ -25,4 +25,10 @@ contextBridge.exposeInMainWorld('hdDesktop', {
   setKeepAwake: (active) => {
     ipcRenderer.send('hd:keep-awake', Boolean(active));
   },
+  minimizeWindow: () => {
+    ipcRenderer.send('hd:minimize-window');
+  },
+  quitApp: () => {
+    ipcRenderer.send('hd:quit-app');
+  },
 });

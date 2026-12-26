@@ -972,6 +972,16 @@ if (!gotSingleInstanceLock) {
       }
     });
 
+    ipcMain.on('hd:minimize-window', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.minimize();
+      }
+    });
+
+    ipcMain.on('hd:quit-app', () => {
+      app.quit();
+    });
+
     webUpdateDir = path.join(app.getPath('userData'), 'web-update');
     webUpdateStagingDir = path.join(app.getPath('userData'), 'web-update-staging');
     webUpdateMetaPath = path.join(webUpdateDir, 'active-meta.json');

@@ -8,6 +8,7 @@ import {
   ListVideo,
   Maximize2,
   Minimize2,
+  Minus,
   Palette,
   Pause,
   PictureInPicture2,
@@ -74,6 +75,7 @@ interface VideoStageProps {
   onToggleLoop: () => void;
   onOpenFilePicker: () => void;
   onOpenFolderPicker: () => void;
+  onCloseMedia: () => void;
   onTimeUpdate: (time: number) => void;
   onDurationChange: (dur: number) => void;
   onPlayStateChange: (playing: boolean) => void;
@@ -122,6 +124,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onToggleLoop,
   onOpenFilePicker,
   onOpenFolderPicker,
+  onCloseMedia,
   onTimeUpdate,
   onDurationChange,
   onPlayStateChange,
@@ -195,6 +198,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     window as Window & {
       hdDesktop?: {
         openExternalPlayer?: (url: string) => Promise<{ok: boolean; error?: string}>;
+        minimizeWindow?: () => void;
+        quitApp?: () => void;
       };
     }
   ).hdDesktop;
@@ -893,36 +898,90 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </>
             )}
 
-            {/* Fullscreen Floating Video Title + Quick Exit Button (top-right, fades/hides together with bottom toolbar) */}
+            {/* Fullscreen Top Toolbar (matches windowed header + window minimize / exit fullscreen / quit app) */}
             {isFullscreen && (
               <div
-                style={{backgroundColor: 'rgba(8, 10, 14, 0.78)'}}
+                style={{backgroundColor: 'rgba(8, 10, 14, 0.84)'}}
                 onClick={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className={`absolute top-3 right-3 z-30 flex items-center gap-2.5 max-w-[min(640px,calc(100%-24px))] rounded-xl border border-white/15 pl-3.5 pr-1.5 py-1.5 shadow-xl transition-[opacity,transform] duration-200 ${
+                className={`absolute top-0 left-0 right-0 z-30 flex items-center justify-between gap-3 border-b border-white/10 px-3 py-1.5 shadow-xl transition-[opacity,transform] duration-200 ${
                   controlsVisible
                     ? 'opacity-100 translate-y-0 pointer-events-auto'
-                    : 'opacity-0 -translate-y-3 pointer-events-none'
+                    : 'opacity-0 -translate-y-full pointer-events-none'
                 }`}
               >
-                <VintageReelIcon size={20} className="shrink-0" />
-                <span className="truncate text-xs sm:text-sm font-semibold tracking-tight text-slate-100">
-                  {media.name}
-                </span>
-                <div className="h-4 w-px shrink-0 bg-white/15" />
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleFullscreen();
-                  }}
-                  title="Thoát toàn màn hình (Esc)"
-                  aria-label="Thoát toàn màn hình"
-                  className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-200 hover:bg-rose-500/25 hover:text-rose-200 transition cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>Thoát</span>
-                </button>
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <VintageReelIcon size={20} className="shrink-0" />
+                  <span
+                    title={media.name}
+                    className="font-display truncate text-xs sm:text-[13px] font-semibold tracking-tight text-slate-100"
+                  >
+                    {media.name}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onCloseMedia}
+                    title="Đóng video và tự xóa phụ đề tạm"
+                    className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium text-slate-200 hover:border-rose-500/40 hover:text-rose-300 whitespace-nowrap shrink-0 transition cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Đóng</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenFilePicker}
+                    style={{
+                      backgroundColor: 'var(--hd-accent)',
+                      color: 'var(--hd-accent-contrast)',
+                      borderRadius: 'var(--hd-radius)',
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 hover:brightness-110 transition cursor-pointer"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>Mở tệp</span>
+                  </button>
+
+                  <div className="h-4 w-px shrink-0 bg-white/15 mx-0.5" />
+
+                  {desktopBridge?.minimizeWindow && (
+                    <button
+                      type="button"
+                      onClick={() => desktopBridge.minimizeWindow?.()}
+                      title="Thu nhỏ xuống thanh tác vụ"
+                      aria-label="Thu nhỏ xuống thanh tác vụ"
+                      className="flex h-7 w-8 shrink-0 items-center justify-center rounded-md text-slate-200 hover:bg-white/15 transition cursor-pointer"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={toggleFullscreen}
+                    title="Thoát toàn màn hình (F / Esc)"
+                    aria-label="Thoát toàn màn hình"
+                    className="flex h-7 w-8 shrink-0 items-center justify-center rounded-md text-slate-200 hover:bg-white/15 transition cursor-pointer"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (desktopBridge?.quitApp) {
+                        desktopBridge.quitApp();
+                      } else {
+                        window.close();
+                      }
+                    }}
+                    title="Tắt hẳn phần mềm"
+                    aria-label="Tắt hẳn phần mềm"
+                    className="flex h-7 w-8 shrink-0 items-center justify-center rounded-md text-slate-200 hover:bg-rose-600 hover:text-white transition cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
             )}
 
