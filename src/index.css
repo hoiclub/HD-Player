@@ -1,0 +1,130 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-display: 'Plus Jakarta Sans', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --font-sans: 'DM Sans', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, monospace;
+
+  /* Default Dark Mode: Mica Obsidian */
+  --hd-bg-canvas: #0b0d11;
+  --hd-bg-surface: #12161f;
+  --hd-bg-elevated: #181d28;
+  --hd-bg-mica: rgba(18, 22, 31, 0.78);
+  --hd-border: rgba(255, 255, 255, 0.08);
+  --hd-border-strong: rgba(255, 255, 255, 0.14);
+  --hd-text-primary: #f1f5f9;
+  --hd-text-secondary: #94a3b8;
+  --hd-text-muted: #64748b;
+
+  /* Customizable Accent */
+  --hd-accent: #e59a3c;
+  --hd-accent-hover: #f0ab52;
+  --hd-accent-soft: rgba(229, 154, 60, 0.14);
+  --hd-accent-contrast: #0b0d11;
+  --hd-radius: 10px;
+}
+
+html:not(.dark) {
+  --hd-bg-canvas: #f4f5f7;
+  --hd-bg-surface: #ffffff;
+  --hd-bg-elevated: #eef0f4;
+  --hd-bg-mica: rgba(255, 255, 255, 0.84);
+  --hd-border: rgba(15, 23, 42, 0.09);
+  --hd-border-strong: rgba(15, 23, 42, 0.18);
+  --hd-text-primary: #0f172a;
+  --hd-text-secondary: #475569;
+  --hd-text-muted: #64748b;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--hd-bg-canvas);
+  color: var(--hd-text-primary);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Windows 11 Titlebar Drag Region Support */
+.win11-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.win11-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* Custom minimal cinema scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+/* Range Input Styling for Cinema Scrubber & Sliders */
+input[type='range'].hd-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].hd-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--hd-border-strong);
+}
+
+input[type='range'].hd-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--hd-accent);
+  margin-top: -5px;
+  border: 2px solid var(--hd-bg-surface);
+  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type='range'].hd-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

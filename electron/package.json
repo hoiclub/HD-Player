@@ -1,0 +1,114 @@
+{
+  "name": "hd-player",
+  "productName": "HD Player",
+  "version": "2.0.8",
+  "description": "Trình phát đa phương tiện Windows 11 64-bit hoạt động offline với bộ lọc màu điện ảnh và tạo phụ đề thời gian thực.",
+  "author": "HD Player",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.hdplayer.windows11",
+    "productName": "HD Player",
+    "electronVersion": "45.5.0+wvcus",
+    "electronDownload": {
+      "mirror": "https://github.com/castlabs/electron-releases/releases/download/"
+    },
+    "asar": true,
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US",
+      "vi"
+    ],
+    "afterPack": "./afterPack.cjs",
+    "directories": {
+      "output": "../release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "icon.ico",
+      "dist/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "HD Player",
+      "differentialPackage": false,
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "installerHeaderIcon": "icon.ico",
+      "artifactName": "HD-Player-Setup-${version}-win64.${ext}"
+    },
+    "fileAssociations": [
+      {
+        "ext": "mp4",
+        "name": "MP4 Video",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "mkv",
+        "name": "MKV Video",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "webm",
+        "name": "WebM Video",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "mov",
+        "name": "QuickTime Movie",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "avi",
+        "name": "AVI Video",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "m4v",
+        "name": "M4V Video",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "mp3",
+        "name": "MP3 Audio",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "flac",
+        "name": "FLAC Audio",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "wav",
+        "name": "WAV Audio",
+        "icon": "icon.ico"
+      },
+      {
+        "ext": "ogg",
+        "name": "OGG Audio",
+        "icon": "icon.ico"
+      }
+    ]
+  }
+}

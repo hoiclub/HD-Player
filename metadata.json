@@ -1,0 +1,6 @@
+{
+  "name": "HD Player",
+  "description": "Trình phát đa phương tiện Windows 11 64-bit hoạt động offline với bộ lọc màu điện ảnh, tạo phụ đề từ âm thanh thời gian thực và giao diện dark mode tùy biến.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
