@@ -191,8 +191,7 @@ async function detectMediaContentType(filePath, ext, useAltMime = false) {
 }
 
 const DIST_DIR = path.join(__dirname, 'dist');
-const DEFAULT_UPDATE_URL =
-  'https://ais-pre-hsx4wfekys4ppe23uq7q3f-634204811225.asia-southeast1.run.app';
+const DEFAULT_UPDATE_URL = 'https://hoiclub.github.io/HD-Player';
 const allowedLaunchFiles = new Map();
 let pendingLaunchEntries = [];
 let mainWindow = null;
