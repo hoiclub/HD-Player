@@ -2,7 +2,6 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   FolderOpen,
   PanelRightClose,
-  X,
 } from 'lucide-react';
 import {ColorGradingPanel} from './components/ColorGradingPanel';
 import {PlaylistPanel} from './components/PlaylistPanel';
@@ -1672,20 +1671,6 @@ export default function App() {
     [cues, enqueueLiveTranslation]
   );
 
-  const handleCloseActiveMedia = useCallback(() => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => undefined);
-    }
-    if (videoRef.current) {
-      videoRef.current.pause();
-    }
-    setActiveMediaId(null);
-    setCurrentTime(0);
-    setDuration(0);
-    setIsPlaying(false);
-    clearAllSubtitleSessionData();
-  }, [clearAllSubtitleSessionData]);
-
   // Toggle Real-Time Playhead-First Subtitle Mode
   const handleToggleRealtime = useCallback(() => {
     if (!activeMedia) return;
@@ -2417,17 +2402,6 @@ export default function App() {
         </div>
 
         <div className="win11-no-drag flex items-center gap-1.5 shrink-0">
-          {activeMedia && (
-            <button
-              type="button"
-              onClick={handleCloseActiveMedia}
-              title="Đóng video và tự xóa phụ đề tạm"
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--hd-border)] bg-[var(--hd-bg-elevated)] px-2 py-1 text-xs font-medium text-[var(--hd-text-secondary)] hover:border-rose-500/40 hover:text-rose-300 whitespace-nowrap shrink-0 transition cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-              Đóng
-            </button>
-          )}
           <button
             type="button"
             onClick={handleOpenFilePicker}
@@ -2487,7 +2461,6 @@ export default function App() {
             onToggleLoop={() => setIsLooping((l) => !l)}
             onOpenFilePicker={handleOpenFilePicker}
             onOpenFolderPicker={handleOpenFolderPicker}
-            onCloseMedia={handleCloseActiveMedia}
             onTimeUpdate={(t) => {
               if (
                 abLoop.enabled &&

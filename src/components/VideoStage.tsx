@@ -75,7 +75,6 @@ interface VideoStageProps {
   onToggleLoop: () => void;
   onOpenFilePicker: () => void;
   onOpenFolderPicker: () => void;
-  onCloseMedia: () => void;
   onTimeUpdate: (time: number) => void;
   onDurationChange: (dur: number) => void;
   onPlayStateChange: (playing: boolean) => void;
@@ -124,7 +123,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onToggleLoop,
   onOpenFilePicker,
   onOpenFolderPicker,
-  onCloseMedia,
   onTimeUpdate,
   onDurationChange,
   onPlayStateChange,
@@ -144,7 +142,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverX, setHoverX] = useState(0);
-  const [controlsVisible, setControlsVisible] = useState(true);
+  const [topBarVisible, setTopBarVisible] = useState(false);
+  const [bottomBarVisible, setBottomBarVisible] = useState(false);
+  const [cursorHidden, setCursorHidden] = useState(false);
   const [snapshotNotice, setSnapshotNotice] = useState<string | null>(null);
   const [volumeOsd, setVolumeOsd] = useState<number | null>(null);
   const [showSizeMenu, setShowSizeMenu] = useState(false);
@@ -152,7 +152,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [sharpenWebglReady, setSharpenWebglReady] = useState(false);
   const [altMimeMediaId, setAltMimeMediaId] = useState<string | null>(null);
   const [viewportWidth, setViewportWidth] = useState(960);
-  const hideTimerRef = useRef<number | null>(null);
+  const cursorTimerRef = useRef<number | null>(null);
+  const overTopBarRef = useRef(false);
+  const overBottomBarRef = useRef(false);
   const volumeOsdTimerRef = useRef<number | null>(null);
   const volumeStateRef = useRef({volume, isMuted});
   volumeStateRef.current = {volume, isMuted};
@@ -239,31 +241,65 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const sharpenEnabled =
     sharpenLevel > 0 && Boolean(media && media.mediaType === 'video');
 
-  // Auto-hide fullscreen overlay controls after 2s of no mouse activity
-  const bumpControls = useCallback(() => {
-    setControlsVisible(true);
-    if (hideTimerRef.current) {
-      window.clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = null;
+  // Show fullscreen top/bottom toolbars only while cursor is over their edge zone; hide immediately when cursor moves away
+  const handleStageMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!isFullscreen) return;
+      setCursorHidden(false);
+      if (cursorTimerRef.current) {
+        window.clearTimeout(cursorTimerRef.current);
+        cursorTimerRef.current = null;
+      }
+
+      const rect = e.currentTarget.getBoundingClientRect();
+      const yFromTop = e.clientY - rect.top;
+      const yFromBottom = rect.bottom - e.clientY;
+
+      const nearTop = overTopBarRef.current || yFromTop <= 58;
+      const nearBottom =
+        overBottomBarRef.current ||
+        showSizeMenu ||
+        showSharpenMenu ||
+        yFromBottom <= 108;
+
+      setTopBarVisible(nearTop);
+      setBottomBarVisible(nearBottom);
+
+      if (!nearTop && !nearBottom && !showSizeMenu && !showSharpenMenu) {
+        cursorTimerRef.current = window.setTimeout(() => {
+          setCursorHidden(true);
+        }, 1500);
+      }
+    },
+    [isFullscreen, showSizeMenu, showSharpenMenu]
+  );
+
+  const handleStageMouseLeave = useCallback(() => {
+    overTopBarRef.current = false;
+    overBottomBarRef.current = false;
+    if (cursorTimerRef.current) {
+      window.clearTimeout(cursorTimerRef.current);
+      cursorTimerRef.current = null;
     }
-    if (isFullscreen && !showSizeMenu && !showSharpenMenu) {
-      hideTimerRef.current = window.setTimeout(() => {
-        setControlsVisible(false);
-      }, 2000);
+    setTopBarVisible(false);
+    if (!showSizeMenu && !showSharpenMenu) {
+      setBottomBarVisible(false);
     }
-  }, [isFullscreen, showSizeMenu, showSharpenMenu]);
+  }, [showSizeMenu, showSharpenMenu]);
 
   // Manage fullscreen state & close popovers on outside click
   useEffect(() => {
     const onFsChange = () => {
       const fs = Boolean(document.fullscreenElement);
       setIsFullscreen(fs);
-      if (!fs) {
-        setControlsVisible(true);
-        if (hideTimerRef.current) {
-          window.clearTimeout(hideTimerRef.current);
-          hideTimerRef.current = null;
-        }
+      overTopBarRef.current = false;
+      overBottomBarRef.current = false;
+      setTopBarVisible(false);
+      setBottomBarVisible(false);
+      setCursorHidden(false);
+      if (cursorTimerRef.current) {
+        window.clearTimeout(cursorTimerRef.current);
+        cursorTimerRef.current = null;
       }
     };
     const onDocClick = (e: MouseEvent) => {
@@ -284,14 +320,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   }, []);
 
   useEffect(() => {
-    bumpControls();
+    if (showSizeMenu || showSharpenMenu) {
+      setBottomBarVisible(true);
+      setCursorHidden(false);
+    }
     return () => {
-      if (hideTimerRef.current) {
-        window.clearTimeout(hideTimerRef.current);
-        hideTimerRef.current = null;
+      if (cursorTimerRef.current) {
+        window.clearTimeout(cursorTimerRef.current);
+        cursorTimerRef.current = null;
       }
     };
-  }, [bumpControls]);
+  }, [showSizeMenu, showSharpenMenu]);
 
   // Keep <video> audio & speed properties synced cleanly with React state
   useEffect(() => {
@@ -668,14 +707,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     <div
       ref={stageRef}
       data-video-stage="true"
-      onMouseMove={bumpControls}
+      onMouseMove={handleStageMouseMove}
+      onMouseLeave={handleStageMouseLeave}
       onMouseDown={(e) => {
         if (e.button === 1) e.preventDefault();
-        bumpControls();
+        if (isFullscreen) {
+          setCursorHidden(false);
+        }
       }}
       className={`relative overflow-hidden bg-black select-none h-full w-full min-h-0 min-w-0 flex-1 ${
         isFullscreen
-          ? !controlsVisible
+          ? cursorHidden && !topBarVisible && !bottomBarVisible
             ? 'block cursor-none'
             : 'block'
           : 'grid grid-rows-[minmax(0,1fr)_auto]'
@@ -898,14 +940,23 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </>
             )}
 
-            {/* Fullscreen Top Toolbar (matches windowed header + window minimize / exit fullscreen / quit app) */}
+            {/* Fullscreen Top Toolbar (matches windowed header + window minimize / exit fullscreen / quit app; hides immediately on mouse leave) */}
             {isFullscreen && (
               <div
                 style={{backgroundColor: 'rgba(8, 10, 14, 0.84)'}}
+                onMouseEnter={() => {
+                  overTopBarRef.current = true;
+                  setTopBarVisible(true);
+                  setCursorHidden(false);
+                }}
+                onMouseLeave={() => {
+                  overTopBarRef.current = false;
+                  setTopBarVisible(false);
+                }}
                 onClick={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className={`absolute top-0 left-0 right-0 z-30 flex items-center justify-between gap-3 border-b border-white/10 px-3 py-1.5 shadow-xl transition-[opacity,transform] duration-200 ${
-                  controlsVisible
+                className={`absolute top-0 left-0 right-0 z-30 flex items-center justify-between gap-3 border-b border-white/10 px-3 py-1.5 shadow-xl transition-[opacity,transform] duration-150 ${
+                  topBarVisible
                     ? 'opacity-100 translate-y-0 pointer-events-auto'
                     : 'opacity-0 -translate-y-full pointer-events-none'
                 }`}
@@ -921,15 +972,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={onCloseMedia}
-                    title="Đóng video và tự xóa phụ đề tạm"
-                    className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2 py-1 text-xs font-medium text-slate-200 hover:border-rose-500/40 hover:text-rose-300 whitespace-nowrap shrink-0 transition cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    <span>Đóng</span>
-                  </button>
                   <button
                     type="button"
                     onClick={onOpenFilePicker}
@@ -989,7 +1031,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             {volumeOsd !== null && (
               <div
                 className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 rounded-xl border border-white/15 bg-black/82 px-3.5 py-2 text-xs font-mono-tabular text-white shadow-xl transition-[top,opacity] duration-150 ${
-                  isFullscreen && controlsVisible ? 'top-14' : 'top-5'
+                  isFullscreen && topBarVisible ? 'top-14' : 'top-5'
                 }`}
               >
                 {volumeOsd === 0 ? (
@@ -1016,7 +1058,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 style={{
                   bottom: `${
                     isFullscreen
-                      ? controlsVisible
+                      ? bottomBarVisible
                         ? Math.max(subtitleStyle.bottomOffset + 11, 14)
                         : Math.max(subtitleStyle.bottomOffset - 1, 4)
                       : Math.max(subtitleStyle.bottomOffset - 2, 3)
@@ -1140,6 +1182,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
       {/* Transport & Scrubber Bar */}
       <div
+        onMouseEnter={() => {
+          if (isFullscreen) {
+            overBottomBarRef.current = true;
+            setBottomBarVisible(true);
+            setCursorHidden(false);
+          }
+        }}
+        onMouseLeave={() => {
+          if (isFullscreen) {
+            overBottomBarRef.current = false;
+            if (!showSizeMenu && !showSharpenMenu) {
+              setBottomBarVisible(false);
+            }
+          }
+        }}
         style={
           isFullscreen
             ? ({
@@ -1152,8 +1209,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         }
         className={
           isFullscreen
-            ? `@container absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-[min(860px,calc(100%-24px))] rounded-xl border border-white/15 backdrop-blur-xl px-3 py-2 shadow-2xl transition-all duration-300 ${
-                !controlsVisible
+            ? `@container absolute bottom-3 left-1/2 -translate-x-1/2 z-30 w-[min(860px,calc(100%-24px))] rounded-xl border border-white/15 backdrop-blur-xl px-3 py-2 shadow-2xl transition-[opacity,transform] duration-150 ${
+                !bottomBarVisible
                   ? 'opacity-0 translate-y-3 pointer-events-none'
                   : media
                   ? 'opacity-100 translate-y-0'
