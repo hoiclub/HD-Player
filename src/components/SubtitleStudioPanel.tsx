@@ -677,7 +677,7 @@ export const SubtitleStudioPanel: React.FC<SubtitleStudioPanelProps> = ({
                       ? `rgba(6, 8, 12, ${Math.min(0.84, subtitleStyle.bgOpacity * 0.85)})`
                       : 'transparent',
                   textShadow:
-                    '0 1px 2px rgba(0,0,0,0.96), 0 2px 8px rgba(0,0,0,0.8)',
+                    '0 1px 2px rgba(0,0,0,0.98), 0 0 6px rgba(0,0,0,0.92), 0 2px 10px rgba(0,0,0,0.82)',
                 }}
                 className={`mb-1 text-center leading-snug ${
                   subtitleStyle.bgOpacity > 0 ? 'rounded px-2 py-0.5' : ''
@@ -701,7 +701,7 @@ export const SubtitleStudioPanel: React.FC<SubtitleStudioPanelProps> = ({
                     ? 600
                     : 500,
                 textShadow:
-                  '0 1px 2px rgba(0,0,0,0.96), 0 2px 8px rgba(0,0,0,0.8)',
+                  '0 1px 2px rgba(0,0,0,0.98), 0 0 6px rgba(0,0,0,0.92), 0 2px 10px rgba(0,0,0,0.82)',
               }}
               className={`text-center leading-snug ${
                 subtitleStyle.bgOpacity > 0 ? 'rounded px-2.5 py-0.5' : ''

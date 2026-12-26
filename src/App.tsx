@@ -49,7 +49,8 @@ import {
 } from './utils/subtitleUtils';
 
 const THEME_STORAGE_KEY = 'hdplayer_theme_v1';
-const SUB_STYLE_STORAGE_KEY = 'hdplayer_substyle_v1';
+const SUB_STYLE_STORAGE_KEY = 'hdplayer_substyle_v2';
+const LEGACY_SUB_STYLE_STORAGE_KEY = 'hdplayer_substyle_v1';
 const VIDEO_SIZE_STORAGE_KEY = 'hdplayer_videosize_v1';
 const AUDIO_SETTINGS_STORAGE_KEY = 'hdplayer_audio_v1';
 const SUB_LANG_STORAGE_KEY = 'hdplayer_sub_lang_v1';
@@ -165,7 +166,7 @@ function isCueMostlyTargetLang(
 const DEFAULT_SUB_STYLE: SubtitleStyle = {
   fontSize: 22,
   bottomOffset: 6,
-  bgOpacity: 0.72,
+  bgOpacity: 0,
   textColor: '#ffffff',
   fontWeight: 'semibold',
 };
@@ -310,8 +311,15 @@ export default function App() {
   const [subtitleOffsetSec, setSubtitleOffsetSec] = useState(0);
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(() => {
     try {
-      const saved = localStorage.getItem(SUB_STYLE_STORAGE_KEY);
-      return saved ? {...DEFAULT_SUB_STYLE, ...JSON.parse(saved)} : DEFAULT_SUB_STYLE;
+      const savedV2 = localStorage.getItem(SUB_STYLE_STORAGE_KEY);
+      if (savedV2) {
+        return {...DEFAULT_SUB_STYLE, ...JSON.parse(savedV2)};
+      }
+      const savedLegacy = localStorage.getItem(LEGACY_SUB_STYLE_STORAGE_KEY);
+      if (savedLegacy) {
+        return {...DEFAULT_SUB_STYLE, ...JSON.parse(savedLegacy), bgOpacity: 0};
+      }
+      return DEFAULT_SUB_STYLE;
     } catch {
       return DEFAULT_SUB_STYLE;
     }

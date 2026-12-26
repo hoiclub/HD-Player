@@ -893,20 +893,36 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               </>
             )}
 
-            {/* Fullscreen Floating Video Title (fades/hides together with bottom toolbar) */}
+            {/* Fullscreen Floating Video Title + Quick Exit Button (top-right, fades/hides together with bottom toolbar) */}
             {isFullscreen && (
               <div
                 style={{backgroundColor: 'rgba(8, 10, 14, 0.78)'}}
-                className={`pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 max-w-[min(760px,calc(100%-32px))] rounded-xl border border-white/15 px-3.5 py-1.5 shadow-xl transition-[opacity,transform] duration-200 ${
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                className={`absolute top-3 right-3 z-30 flex items-center gap-2.5 max-w-[min(640px,calc(100%-24px))] rounded-xl border border-white/15 pl-3.5 pr-1.5 py-1.5 shadow-xl transition-[opacity,transform] duration-200 ${
                   controlsVisible
-                    ? 'opacity-100 translate-y-0'
-                    : 'opacity-0 -translate-y-3'
+                    ? 'opacity-100 translate-y-0 pointer-events-auto'
+                    : 'opacity-0 -translate-y-3 pointer-events-none'
                 }`}
               >
                 <VintageReelIcon size={20} className="shrink-0" />
                 <span className="truncate text-xs sm:text-sm font-semibold tracking-tight text-slate-100">
                   {media.name}
                 </span>
+                <div className="h-4 w-px shrink-0 bg-white/15" />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFullscreen();
+                  }}
+                  title="Thoát toàn màn hình (Esc)"
+                  aria-label="Thoát toàn màn hình"
+                  className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-200 hover:bg-rose-500/25 hover:text-rose-200 transition cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Thoát</span>
+                </button>
               </div>
             )}
 
@@ -966,7 +982,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   const getShadow = (alpha: number) =>
                     alpha >= 0.4
                       ? '0 1px 2px rgba(0,0,0,0.85)'
-                      : '0 1px 3px rgba(0,0,0,0.96), 0 0 8px rgba(0,0,0,0.85)';
+                      : '0 1px 2px rgba(0,0,0,0.98), 0 0 6px rgba(0,0,0,0.92), 0 2px 10px rgba(0,0,0,0.82)';
 
                   return (
                     <div
