@@ -241,15 +241,27 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const sharpenEnabled =
     sharpenLevel > 0 && Boolean(media && media.mediaType === 'video');
 
-  // Show fullscreen top/bottom toolbars only while cursor is over their edge zone; hide immediately when cursor moves away
+  const scheduleFullscreenIdleHide = useCallback(() => {
+    if (cursorTimerRef.current) {
+      window.clearTimeout(cursorTimerRef.current);
+      cursorTimerRef.current = null;
+    }
+    if (!showSizeMenu && !showSharpenMenu) {
+      cursorTimerRef.current = window.setTimeout(() => {
+        overTopBarRef.current = false;
+        overBottomBarRef.current = false;
+        setTopBarVisible(false);
+        setBottomBarVisible(false);
+        setCursorHidden(true);
+      }, 2000);
+    }
+  }, [showSizeMenu, showSharpenMenu]);
+
+  // Show fullscreen top/bottom toolbars while cursor is over their edge zone; hide immediately on move-away or after 2s idle
   const handleStageMouseMove = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (!isFullscreen) return;
       setCursorHidden(false);
-      if (cursorTimerRef.current) {
-        window.clearTimeout(cursorTimerRef.current);
-        cursorTimerRef.current = null;
-      }
 
       const rect = e.currentTarget.getBoundingClientRect();
       const yFromTop = e.clientY - rect.top;
@@ -265,13 +277,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       setTopBarVisible(nearTop);
       setBottomBarVisible(nearBottom);
 
-      if (!nearTop && !nearBottom && !showSizeMenu && !showSharpenMenu) {
-        cursorTimerRef.current = window.setTimeout(() => {
-          setCursorHidden(true);
-        }, 1500);
-      }
+      scheduleFullscreenIdleHide();
     },
-    [isFullscreen, showSizeMenu, showSharpenMenu]
+    [isFullscreen, showSizeMenu, showSharpenMenu, scheduleFullscreenIdleHide]
   );
 
   const handleStageMouseLeave = useCallback(() => {
@@ -300,6 +308,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (cursorTimerRef.current) {
         window.clearTimeout(cursorTimerRef.current);
         cursorTimerRef.current = null;
+      }
+      if (fs) {
+        cursorTimerRef.current = window.setTimeout(() => {
+          setCursorHidden(true);
+        }, 2000);
       }
     };
     const onDocClick = (e: MouseEvent) => {
