@@ -161,6 +161,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [transcodeGen, setTranscodeGen] = useState(0);
   const [transcodeFailedMediaId, setTranscodeFailedMediaId] = useState<string | null>(null);
   const [mpegtsFailedMediaId, setMpegtsFailedMediaId] = useState<string | null>(null);
+  const [mpegtsOffsetSec, setMpegtsOffsetSec] = useState(0);
+  const [mpegtsByteOffset, setMpegtsByteOffset] = useState(0);
+  const [mpegtsGen, setMpegtsGen] = useState(0);
+  const [tsDurationSec, setTsDurationSec] = useState(0);
+  const [tsPacketSize, setTsPacketSize] = useState(188);
+  const [tsFileSize, setTsFileSize] = useState(0);
   const [ffmpegStatus, setFfmpegStatus] = useState<{
     available: boolean;
     source?: 'bundled' | 'system' | null;
@@ -294,9 +300,24 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     destroyMpegtsPlayer();
     setTranscodeOffsetSec(0);
     setTranscodeDurationSec(0);
+    setMpegtsOffsetSec(0);
+    setMpegtsByteOffset(0);
+    setTsDurationSec(0);
+    setTsFileSize(media?.sizeBytes || 0);
+    setTsPacketSize(mediaExt === 'm2ts' || mediaExt === 'mts' ? 192 : 188);
     setFfmpegInstallError(null);
     if (!media) {
       setEngineMode('native');
+      return;
+    }
+    // Prefer FFmpeg remux/transcode for .ts/.m2ts/.mts when available so scrubbing, +10s, and AC-3/MPEG-2 work perfectly
+    if (
+      mpegtsExts.has(mediaExt) &&
+      isLocalDesktopFile &&
+      ffmpegStatus?.available &&
+      transcodeFailedMediaId !== media.id
+    ) {
+      setEngineMode('transcode');
       return;
     }
     if (
@@ -318,6 +339,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     setEngineMode('native');
   }, [
     media?.id,
+    media?.sizeBytes,
     mediaExt,
     isLocalDesktopFile,
     ffmpegStatus?.available,
@@ -326,6 +348,32 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     destroyMpegtsPlayer,
   ]);
 
+  // Probe real MPEG-TS duration & packet size for mpegts.js seeking (works even without FFmpeg installed)
+  useEffect(() => {
+    if (engineMode !== 'mpegts' || !localToken) return;
+    let cancelled = false;
+    fetch(`/__hdplayer_probe__/${localToken}`, {cache: 'no-store'})
+      .then((r) => r.json())
+      .then((info) => {
+        if (cancelled) return;
+        const dur = Number(info?.durationSec) || 0;
+        if (dur > 0 && Number.isFinite(dur)) {
+          setTsDurationSec(dur);
+          onDurationChange(dur);
+        }
+        if (info?.packetSize === 188 || info?.packetSize === 192) {
+          setTsPacketSize(info.packetSize);
+        }
+        if (Number(info?.fileSize) > 0) {
+          setTsFileSize(Number(info.fileSize));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [engineMode, localToken, onDurationChange]);
+
   // Attach lazy-loaded mpegts.js MSE player for .ts/.m2ts/.mts/.flv files
   useEffect(() => {
     if (engineMode !== 'mpegts' || !media) return;
@@ -333,6 +381,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     if (!video) return;
 
     let cancelled = false;
+    const streamUrl =
+      mpegtsByteOffset > 0 && isLocalDesktopFile
+        ? `${media.url}${media.url.includes('?') ? '&' : '?'}bstart=${mpegtsByteOffset}&g=${mpegtsGen}`
+        : media.url;
     (async () => {
       try {
         const mod = await import('mpegts.js');
@@ -345,13 +397,18 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         const player = mpegts.createPlayer(
           {
             type: mediaExt === 'flv' ? 'flv' : 'mpegts',
-            url: media.url,
+            url: streamUrl,
             isLive: false,
             cors: true,
+            duration: tsDurationSec > 0 ? Math.round(tsDurationSec * 1000) : undefined,
           },
           {
             enableWorker: false,
-            lazyLoad: false,
+            lazyLoad: true,
+            lazyLoadMaxDuration: 60,
+            autoCleanupSourceBuffer: true,
+            accurateSeek: true,
+            seekType: 'range',
             enableStashBuffer: true,
             stashInitialSize: 512 * 1024,
           }
@@ -403,6 +460,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     media?.id,
     media?.url,
     mediaExt,
+    mpegtsByteOffset,
+    mpegtsGen,
     isLocalDesktopFile,
     ffmpegStatus?.available,
     desktopBridge,
@@ -431,24 +490,74 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     };
   }, [engineMode, localToken, onDurationChange]);
 
-  // Register custom seek handler for App.tsx when in FFmpeg transcode pipe mode
+  // Register custom seek handler for App.tsx when in FFmpeg transcode pipe mode or raw MPEG-TS byte-offset mode
   useEffect(() => {
     if (!onRegisterSeekHandler) return;
-    if (engineMode !== 'transcode') {
-      onRegisterSeekHandler(null);
-      return;
+    if (engineMode === 'transcode') {
+      onRegisterSeekHandler((targetTime: number) => {
+        const clamped =
+          transcodeDurationSec > 0
+            ? Math.max(0, Math.min(transcodeDurationSec - 0.5, targetTime))
+            : Math.max(0, targetTime);
+        setTranscodeOffsetSec(clamped);
+        setTranscodeGen((g) => g + 1);
+        onTimeUpdate(clamped);
+      });
+      return () => onRegisterSeekHandler(null);
     }
-    onRegisterSeekHandler((targetTime: number) => {
-      const clamped =
-        transcodeDurationSec > 0
-          ? Math.max(0, Math.min(transcodeDurationSec - 0.5, targetTime))
-          : Math.max(0, targetTime);
-      setTranscodeOffsetSec(clamped);
-      setTranscodeGen((g) => g + 1);
-      onTimeUpdate(clamped);
-    });
-    return () => onRegisterSeekHandler(null);
-  }, [engineMode, transcodeDurationSec, onRegisterSeekHandler, onTimeUpdate]);
+    if (engineMode === 'mpegts') {
+      onRegisterSeekHandler((targetTime: number) => {
+        const video = videoRef.current;
+        const clamped =
+          tsDurationSec > 0
+            ? Math.max(0, Math.min(tsDurationSec - 0.5, targetTime))
+            : Math.max(0, targetTime);
+        const relTime = clamped - mpegtsOffsetSec;
+        if (video && relTime >= 0) {
+          for (let i = 0; i < video.buffered.length; i++) {
+            if (relTime >= video.buffered.start(i) && relTime <= video.buffered.end(i)) {
+              video.currentTime = relTime;
+              onTimeUpdate(clamped);
+              return;
+            }
+          }
+        }
+        // Unbuffered jump in raw MPEG-TS without FFmpeg -> packet-aligned byte-offset reload
+        const totalSize = tsFileSize || media?.sizeBytes || 0;
+        if (isLocalDesktopFile && tsDurationSec > 0 && totalSize > tsPacketSize * 10) {
+          const rawOffset = Math.floor((clamped / tsDurationSec) * totalSize);
+          const alignedOffset = Math.max(
+            0,
+            Math.min(
+              totalSize - tsPacketSize * 4,
+              Math.floor(rawOffset / tsPacketSize) * tsPacketSize
+            )
+          );
+          setMpegtsOffsetSec(clamped);
+          setMpegtsByteOffset(alignedOffset);
+          setMpegtsGen((g) => g + 1);
+          onTimeUpdate(clamped);
+        } else if (video) {
+          video.currentTime = Math.max(0, relTime);
+          onTimeUpdate(clamped);
+        }
+      });
+      return () => onRegisterSeekHandler(null);
+    }
+    onRegisterSeekHandler(null);
+  }, [
+    engineMode,
+    transcodeDurationSec,
+    tsDurationSec,
+    tsFileSize,
+    tsPacketSize,
+    mpegtsOffsetSec,
+    media?.sizeBytes,
+    isLocalDesktopFile,
+    onRegisterSeekHandler,
+    onTimeUpdate,
+    videoRef,
+  ]);
 
   const handleInstallFfmpeg = useCallback(async () => {
     if (!desktopBridge?.installFfmpeg || installingFfmpeg) return;
@@ -1098,7 +1207,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 }}
                 onTimeUpdate={(e) => {
                   const t = e.currentTarget.currentTime;
-                  onTimeUpdate(engineMode === 'transcode' ? transcodeOffsetSec + t : t);
+                  if (engineMode === 'transcode') {
+                    onTimeUpdate(transcodeOffsetSec + t);
+                  } else if (engineMode === 'mpegts') {
+                    onTimeUpdate(mpegtsOffsetSec + t);
+                  } else {
+                    onTimeUpdate(t);
+                  }
                 }}
                 onLoadStart={(e) => {
                   const v = e.currentTarget;
@@ -1108,10 +1223,18 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 }}
                 onLoadedMetadata={(e) => {
                   const v = e.currentTarget;
-                  if (engineMode !== 'transcode') {
-                    onDurationChange(v.duration || 0);
-                  } else if (transcodeDurationSec > 0) {
-                    onDurationChange(transcodeDurationSec);
+                  if (engineMode === 'transcode') {
+                    if (transcodeDurationSec > 0) {
+                      onDurationChange(transcodeDurationSec);
+                    }
+                  } else if (engineMode === 'mpegts') {
+                    if (tsDurationSec > 0) {
+                      onDurationChange(tsDurationSec);
+                    } else if (Number.isFinite(v.duration) && v.duration > 0) {
+                      onDurationChange(v.duration);
+                    }
+                  } else if (Number.isFinite(v.duration) && v.duration > 0) {
+                    onDurationChange(v.duration);
                   }
                   onMediaDimensions(v.videoWidth, v.videoHeight);
                   v.volume = volume;
@@ -1599,7 +1722,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           }}
           onMouseLeave={() => setHoverTime(null)}
           onClick={(e) => {
-            if (!duration) return;
+            if (!Number.isFinite(duration) || duration <= 0) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
             onSeek(ratio * duration);
@@ -1728,7 +1851,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
             <button
               type="button"
-              onClick={() => onSeek(Math.min(duration, currentTime + 10))}
+              onClick={() =>
+                onSeek(
+                  Number.isFinite(duration) && duration > 0
+                    ? Math.min(duration, currentTime + 10)
+                    : currentTime + 10
+                )
+              }
               title="Tới 10 giây (L)"
               className="hidden @[720px]:flex h-7 w-7 items-center justify-center rounded-lg text-[var(--hd-text-secondary)] hover:bg-white/10 hover:text-[var(--hd-text-primary)] transition cursor-pointer shrink-0"
             >

@@ -19,7 +19,7 @@ if exist "%~dp0release\HD-Player-Setup-*.exe" del /f /q "%~dp0release\HD-Player-
 node "%~dp0electron\prepare-web-stage.cjs" || goto :build_error
 
 pushd "%~dp0electron\.web-stage" || goto :build_error
-if exist "node_modules\vite\bin\vite.js" if exist "node_modules\@huggingface\transformers\package.json" if exist "node_modules\@rolldown\binding-win32-x64-msvc\package.json" (
+if exist "node_modules\vite\bin\vite.js" if exist "node_modules\@huggingface\transformers\package.json" if exist "node_modules\mpegts.js\package.json" if exist "node_modules\@rolldown\binding-win32-x64-msvc\package.json" (
     echo   - Da co san thu vien web trong bo nho dem, bo qua tai lai.
 ) else (
     if exist "package-lock.json" del /f /q "package-lock.json"
@@ -61,7 +61,7 @@ echo.
 echo ============================================================
 echo   HOAN TAT! Da tao file .exe gon nhe thanh cong!
 echo   Thu muc chua file: %~dp0release
-echo   - HD-Player-Setup-2.1.0-win64.exe (Bo cai dat Windows 11 moi nhat)
+echo   - HD-Player-Setup-2.1.1-win64.exe (Bo cai dat Windows 11 moi nhat)
 echo ============================================================
 echo.
 if exist "%~dp0release" start "" "%~dp0release"

@@ -621,7 +621,15 @@ function registerLaunchFilesFromArgv(argv) {
   return registerFilePaths(argv);
 }
 
-function sendFileWithRange(req, res, filePath, contentType, knownStat = null, cacheHeader = null) {
+function sendFileWithRange(
+  req,
+  res,
+  filePath,
+  contentType,
+  knownStat = null,
+  cacheHeader = null,
+  baseOffset = 0
+) {
   let stat = knownStat;
   if (!stat) {
     try {
@@ -638,7 +646,8 @@ function sendFileWithRange(req, res, filePath, contentType, knownStat = null, ca
     }
   }
 
-  const total = stat.size;
+  const safeBase = Math.max(0, Math.min(Math.max(0, stat.size - 1), Math.floor(baseOffset || 0)));
+  const total = stat.size - safeBase;
   const range = req.headers.range;
 
   const defaultCacheHeader = contentType.startsWith('text/html')
@@ -674,7 +683,10 @@ function sendFileWithRange(req, res, filePath, contentType, knownStat = null, ca
         res.end();
         return;
       }
-      const stream = fs.createReadStream(filePath, {start, end});
+      const stream = fs.createReadStream(filePath, {
+        start: safeBase + start,
+        end: safeBase + end,
+      });
       stream.on('error', () => {
         if (!res.headersSent) res.writeHead(500);
         res.end();
@@ -694,12 +706,153 @@ function sendFileWithRange(req, res, filePath, contentType, knownStat = null, ca
     res.end();
     return;
   }
-  const stream = fs.createReadStream(filePath);
+  const stream =
+    safeBase > 0
+      ? fs.createReadStream(filePath, {start: safeBase})
+      : fs.createReadStream(filePath);
   stream.on('error', () => {
     if (!res.headersSent) res.writeHead(500);
     res.end();
   });
   stream.pipe(res);
+}
+
+async function probeMpegTsDuration(filePath, stat) {
+  const CHUNK_SIZE = 512 * 1024;
+  if (!stat || stat.size < 188 * 10) return null;
+
+  const extractTimestampsFromBuffer = (buf, packetSize, syncOffset) => {
+    let start = -1;
+    for (let i = 0; i + packetSize * 3 < buf.length; i++) {
+      if (
+        buf[i + syncOffset] === 0x47 &&
+        buf[i + packetSize + syncOffset] === 0x47 &&
+        buf[i + packetSize * 2 + syncOffset] === 0x47
+      ) {
+        start = i;
+        break;
+      }
+    }
+    if (start < 0) return {first: null, last: null};
+
+    let firstPcr = null;
+    let lastPcr = null;
+    let firstPts = null;
+    let lastPts = null;
+
+    for (let pos = start; pos + packetSize <= buf.length; pos += packetSize) {
+      const p = pos + syncOffset;
+      if (buf[p] !== 0x47) continue;
+      const pusi = (buf[p + 1] & 0x40) !== 0;
+      const afc = (buf[p + 3] >> 4) & 0x03;
+
+      let payloadPos = p + 4;
+      if (afc === 2 || afc === 3) {
+        const afl = buf[p + 4];
+        if (afl >= 7 && p + 12 <= buf.length && (buf[p + 5] & 0x10) !== 0) {
+          // 33-bit PCR base at 90 kHz (safe JS floating arithmetic, no 32-bit overflow)
+          const pcr =
+            buf[p + 6] * 33554432 +
+            buf[p + 7] * 131072 +
+            buf[p + 8] * 512 +
+            buf[p + 9] * 2 +
+            ((buf[p + 10] & 0x80) ? 1 : 0);
+          if (firstPcr === null) firstPcr = pcr;
+          lastPcr = pcr;
+        }
+        payloadPos = p + 5 + afl;
+      }
+
+      if (
+        pusi &&
+        (afc === 1 || afc === 3) &&
+        payloadPos + 14 <= p + 188 &&
+        buf[payloadPos] === 0x00 &&
+        buf[payloadPos + 1] === 0x00 &&
+        buf[payloadPos + 2] === 0x01
+      ) {
+        const ptsDtsFlags = (buf[payloadPos + 7] >> 6) & 0x03;
+        if ((ptsDtsFlags & 0x02) !== 0) {
+          const pts0 = buf[payloadPos + 9];
+          const pts1 = buf[payloadPos + 10];
+          const pts2 = buf[payloadPos + 11];
+          const pts3 = buf[payloadPos + 12];
+          const pts4 = buf[payloadPos + 13];
+          if ((pts0 & 0x01) === 1 && (pts2 & 0x01) === 1 && (pts4 & 0x01) === 1) {
+            const pts =
+              (pts0 & 0x0e) * 536870912 +
+              pts1 * 4194304 +
+              (pts2 & 0xfe) * 16384 +
+              pts3 * 128 +
+              ((pts4 & 0xfe) >> 1);
+            if (firstPts === null) firstPts = pts;
+            lastPts = pts;
+          }
+        }
+      }
+    }
+
+    if (firstPcr !== null && lastPcr !== null) return {first: firstPcr, last: lastPcr};
+    return {first: firstPts, last: lastPts};
+  };
+
+  let handle;
+  try {
+    handle = await fs.promises.open(filePath, 'r');
+    const headLen = Math.min(CHUNK_SIZE, stat.size);
+    const headBuf = Buffer.alloc(headLen);
+    await handle.read(headBuf, 0, headLen, 0);
+
+    const tailLen = Math.min(CHUNK_SIZE, stat.size);
+    const tailOffset = Math.max(0, stat.size - tailLen);
+    const tailBuf = Buffer.alloc(tailLen);
+    await handle.read(tailBuf, 0, tailLen, tailOffset);
+
+    let packetSize = 188;
+    let syncOffset = 0;
+    let found = false;
+    for (const [pSize, sOff] of [
+      [188, 0],
+      [192, 4],
+    ]) {
+      for (let i = 0; i + pSize * 3 < headBuf.length; i++) {
+        if (
+          headBuf[i + sOff] === 0x47 &&
+          headBuf[i + pSize + sOff] === 0x47 &&
+          headBuf[i + pSize * 2 + sOff] === 0x47
+        ) {
+          packetSize = pSize;
+          syncOffset = sOff;
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
+    if (!found) return null;
+
+    const headTs = extractTimestampsFromBuffer(headBuf, packetSize, syncOffset);
+    const tailTs = extractTimestampsFromBuffer(tailBuf, packetSize, syncOffset);
+    if (headTs.first === null || tailTs.last === null) return null;
+
+    let diff = tailTs.last - headTs.first;
+    if (diff < 0) diff += 8589934592; // 2^33 wrap-around
+    const durationSec = diff / 90000;
+    if (!Number.isFinite(durationSec) || durationSec <= 0.1 || durationSec > 86400) {
+      return null;
+    }
+    return {
+      ok: true,
+      durationSec,
+      packetSize,
+      fileSize: stat.size,
+      source: 'mpegts-header',
+    };
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
 function getUserFfmpegPath() {
@@ -968,20 +1121,44 @@ function startLocalServer() {
       }
       Promise.all([findFfmpegBinary(), fs.promises.stat(targetFile)])
         .then(async ([ff, st]) => {
-          if (!ff || !st.isFile()) {
-            res.writeHead(200, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
-            res.end(JSON.stringify({ok: false, ffmpegMissing: !ff}));
+          if (!st.isFile()) {
+            res.writeHead(404, {'Content-Type': 'application/json'});
+            res.end(JSON.stringify({ok: false}));
             return;
           }
-          const info = await probeMediaWithFfmpeg(ff.path, targetFile, st);
-          res.writeHead(200, {
+          const ext = path.extname(targetFile).slice(1).toLowerCase();
+          const isTs = ext === 'ts' || ext === 'm2ts' || ext === 'mts';
+          const headers = {
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': 'no-store',
             'Cross-Origin-Opener-Policy': 'same-origin',
             'Cross-Origin-Embedder-Policy': 'credentialless',
             'Cross-Origin-Resource-Policy': 'same-origin',
-          });
-          res.end(JSON.stringify(info));
+          };
+          if (ff) {
+            const info = await probeMediaWithFfmpeg(ff.path, targetFile, st);
+            if (isTs && (!info.durationSec || info.durationSec <= 0)) {
+              const tsInfo = await probeMpegTsDuration(targetFile, st);
+              if (tsInfo?.durationSec) {
+                info.durationSec = tsInfo.durationSec;
+                info.packetSize = tsInfo.packetSize;
+              }
+            }
+            info.fileSize = st.size;
+            res.writeHead(200, headers);
+            res.end(JSON.stringify(info));
+            return;
+          }
+          if (isTs) {
+            const tsInfo = await probeMpegTsDuration(targetFile, st);
+            if (tsInfo) {
+              res.writeHead(200, headers);
+              res.end(JSON.stringify({...tsInfo, ffmpegMissing: true}));
+              return;
+            }
+          }
+          res.writeHead(200, headers);
+          res.end(JSON.stringify({ok: false, ffmpegMissing: true, fileSize: st.size}));
         })
         .catch(() => {
           res.writeHead(500, {'Content-Type': 'application/json'});
@@ -1134,13 +1311,15 @@ function startLocalServer() {
             return;
           }
           const contentType = await detectMediaContentType(targetFile, ext, useAltMime);
+          const bstart = Math.max(0, parseInt(queryParams.get('bstart') || '0', 10) || 0);
           sendFileWithRange(
             req,
             res,
             targetFile,
             contentType,
             st,
-            'no-store'
+            'no-store',
+            bstart
           );
         })
         .catch(() => {

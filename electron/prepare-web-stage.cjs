@@ -22,6 +22,7 @@ const NEEDED_WEB_DEPS = new Set([
   'react',
   'react-dom',
   'lucide-react',
+  'mpegts.js',
   '@huggingface/transformers',
 ]);
 

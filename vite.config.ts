@@ -153,7 +153,7 @@ export default defineConfig(() => {
           const distDir = path.resolve(__dirname, 'dist');
           if (!fs.existsSync(distDir)) return;
 
-          let appVersion = '2.1.0';
+          let appVersion = '2.1.1';
           try {
             const electronPkgPath = path.resolve(__dirname, 'electron/package.json');
             if (fs.existsSync(electronPkgPath)) {
