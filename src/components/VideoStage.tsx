@@ -3,9 +3,11 @@ import {
   Camera,
   Captions,
   Check,
+  Download,
   FolderOpen,
   FolderPlus,
   ListVideo,
+  Loader2,
   Maximize2,
   Minimize2,
   Minus,
@@ -84,6 +86,7 @@ interface VideoStageProps {
   activeTab: RightPanelTab;
   isPanelOpen: boolean;
   onToggleTab: (tab: RightPanelTab) => void;
+  onRegisterSeekHandler?: (handler: ((time: number) => void) | null) => void;
 }
 
 export const VideoStage: React.FC<VideoStageProps> = ({
@@ -132,6 +135,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   activeTab,
   isPanelOpen,
   onToggleTab,
+  onRegisterSeekHandler,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -151,7 +155,32 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [showSharpenMenu, setShowSharpenMenu] = useState(false);
   const [sharpenWebglReady, setSharpenWebglReady] = useState(false);
   const [altMimeMediaId, setAltMimeMediaId] = useState<string | null>(null);
+  const [engineMode, setEngineMode] = useState<'native' | 'mpegts' | 'transcode'>('native');
+  const [transcodeOffsetSec, setTranscodeOffsetSec] = useState(0);
+  const [transcodeDurationSec, setTranscodeDurationSec] = useState(0);
+  const [transcodeGen, setTranscodeGen] = useState(0);
+  const [transcodeFailedMediaId, setTranscodeFailedMediaId] = useState<string | null>(null);
+  const [mpegtsFailedMediaId, setMpegtsFailedMediaId] = useState<string | null>(null);
+  const [ffmpegStatus, setFfmpegStatus] = useState<{
+    available: boolean;
+    source?: 'bundled' | 'system' | null;
+    downloadSizeMb?: number;
+  } | null>(null);
+  const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
+  const [ffmpegProgress, setFfmpegProgress] = useState<{
+    percent: number;
+    phase?: string;
+    bytesDownloaded?: number;
+    totalBytes?: number;
+  } | null>(null);
+  const [ffmpegInstallError, setFfmpegInstallError] = useState<string | null>(null);
   const [viewportWidth, setViewportWidth] = useState(960);
+  const mpegtsPlayerRef = useRef<{
+    pause: () => void;
+    unload: () => void;
+    detachMediaElement: () => void;
+    destroy: () => void;
+  } | null>(null);
   const cursorTimerRef = useRef<number | null>(null);
   const overTopBarRef = useRef(false);
   const overBottomBarRef = useRef(false);
@@ -169,32 +198,32 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     'aac',
     'opus',
   ]);
-  const legacyContainerExts = new Set([
+  const mpegtsExts = new Set(['ts', 'm2ts', 'mts', 'flv']);
+  const transcodeFirstExts = new Set([
     'avi',
     'divx',
     'wmv',
     'asf',
-    'flv',
-    'rmvb',
-    'vob',
     'mpg',
     'mpeg',
-    'ts',
-    'm2ts',
-    'mts',
+    'vob',
+    'rmvb',
     'wma',
     'ac3',
     'dts',
     'ape',
+    'amr',
+  ]);
+  const legacyContainerExts = new Set([
+    ...mpegtsExts,
+    ...transcodeFirstExts,
   ]);
   const mediaExt = (media?.format || '').toLowerCase();
   const isLocalDesktopFile = Boolean(
     media && media.url.startsWith('/__hdplayer_local_file__/')
   );
-  const effectiveMediaSrc = media
-    ? altMimeMediaId === media.id && isLocalDesktopFile
-      ? `${media.url}${media.url.includes('?') ? '&' : '?'}altMime=1`
-      : media.url
+  const localToken = isLocalDesktopFile && media
+    ? media.url.slice('/__hdplayer_local_file__/'.length).split('?')[0]
     : '';
   const desktopBridge = (
     window as Window & {
@@ -202,9 +231,248 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         openExternalPlayer?: (url: string) => Promise<{ok: boolean; error?: string}>;
         minimizeWindow?: () => void;
         quitApp?: () => void;
+        getFfmpegStatus?: () => Promise<{
+          available: boolean;
+          source?: 'bundled' | 'system' | null;
+          downloadSizeMb?: number;
+        }>;
+        installFfmpeg?: () => Promise<{ok: boolean; error?: string}>;
+        onFfmpegProgress?: (
+          cb: (info: {
+            percent: number;
+            phase?: string;
+            bytesDownloaded?: number;
+            totalBytes?: number;
+          }) => void
+        ) => () => void;
       };
     }
   ).hdDesktop;
+  const effectiveMediaSrc = media
+    ? engineMode === 'transcode' && localToken
+      ? `/__hdplayer_transcode__/${localToken}?start=${transcodeOffsetSec.toFixed(2)}&g=${transcodeGen}`
+      : altMimeMediaId === media.id && isLocalDesktopFile
+      ? `${media.url}${media.url.includes('?') ? '&' : '?'}altMime=1`
+      : media.url
+    : '';
+
+  // Query optional FFmpeg codec engine once in Electron desktop mode
+  useEffect(() => {
+    if (!desktopBridge?.getFfmpegStatus) {
+      setFfmpegStatus({available: false});
+      return;
+    }
+    desktopBridge
+      .getFfmpegStatus()
+      .then((status) => setFfmpegStatus(status || {available: false}))
+      .catch(() => setFfmpegStatus({available: false}));
+    const unsub = desktopBridge.onFfmpegProgress?.((info) => {
+      setFfmpegProgress(info);
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, [desktopBridge]);
+
+  const destroyMpegtsPlayer = useCallback(() => {
+    const player = mpegtsPlayerRef.current;
+    if (player) {
+      mpegtsPlayerRef.current = null;
+      try {
+        player.pause();
+        player.unload();
+        player.detachMediaElement();
+        player.destroy();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+  }, []);
+
+  // Select optimal playback engine whenever media changes
+  useEffect(() => {
+    destroyMpegtsPlayer();
+    setTranscodeOffsetSec(0);
+    setTranscodeDurationSec(0);
+    setFfmpegInstallError(null);
+    if (!media) {
+      setEngineMode('native');
+      return;
+    }
+    if (
+      mpegtsExts.has(mediaExt) &&
+      mpegtsFailedMediaId !== media.id
+    ) {
+      setEngineMode('mpegts');
+      return;
+    }
+    if (
+      transcodeFirstExts.has(mediaExt) &&
+      isLocalDesktopFile &&
+      ffmpegStatus?.available &&
+      transcodeFailedMediaId !== media.id
+    ) {
+      setEngineMode('transcode');
+      return;
+    }
+    setEngineMode('native');
+  }, [
+    media?.id,
+    mediaExt,
+    isLocalDesktopFile,
+    ffmpegStatus?.available,
+    mpegtsFailedMediaId,
+    transcodeFailedMediaId,
+    destroyMpegtsPlayer,
+  ]);
+
+  // Attach lazy-loaded mpegts.js MSE player for .ts/.m2ts/.mts/.flv files
+  useEffect(() => {
+    if (engineMode !== 'mpegts' || !media) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const mod = await import('mpegts.js');
+        const mpegts = mod.default || mod;
+        if (cancelled) return;
+        if (!mpegts.isSupported()) {
+          throw new Error('MSE không được hỗ trợ cho luồng TS/FLV.');
+        }
+        destroyMpegtsPlayer();
+        const player = mpegts.createPlayer(
+          {
+            type: mediaExt === 'flv' ? 'flv' : 'mpegts',
+            url: media.url,
+            isLive: false,
+            cors: true,
+          },
+          {
+            enableWorker: false,
+            lazyLoad: false,
+            enableStashBuffer: true,
+            stashInitialSize: 512 * 1024,
+          }
+        );
+        mpegtsPlayerRef.current = player;
+        player.on(mpegts.Events.ERROR, () => {
+          if (cancelled) return;
+          destroyMpegtsPlayer();
+          setMpegtsFailedMediaId(media.id);
+          if (isLocalDesktopFile && ffmpegStatus?.available) {
+            onMediaError('');
+            setEngineMode('transcode');
+          } else {
+            onMediaError(
+              `Luồng .${mediaExt.toUpperCase()} dùng codec bên trong (như MPEG-2 hoặc âm thanh AC-3/DTS) mà trình phát nhẹ chưa giải mã được.${
+                desktopBridge?.installFfmpeg
+                  ? ' Bạn có thể tải bộ giải mã mở rộng (28 MB, 1 lần) ngay bên dưới để phát trực tiếp trong HD Player.'
+                  : ' Vui lòng đóng gói lại bản .exe mới để cài bộ giải mã mở rộng hoặc mở bằng Windows Player.'
+              }`
+            );
+          }
+        });
+        player.attachMediaElement(video);
+        player.load();
+        const playPromise = player.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => undefined);
+        }
+      } catch {
+        if (cancelled) return;
+        setMpegtsFailedMediaId(media.id);
+        if (isLocalDesktopFile && ffmpegStatus?.available) {
+          onMediaError('');
+          setEngineMode('transcode');
+        } else {
+          onMediaError(
+            `Không thể khởi tạo trình giải mã .${mediaExt.toUpperCase()}. Bạn có thể cài bộ giải mã mở rộng hoặc mở bằng Windows Player.`
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      destroyMpegtsPlayer();
+    };
+  }, [
+    engineMode,
+    media?.id,
+    media?.url,
+    mediaExt,
+    isLocalDesktopFile,
+    ffmpegStatus?.available,
+    desktopBridge,
+    destroyMpegtsPlayer,
+    onMediaError,
+    videoRef,
+  ]);
+
+  // Probe total duration via FFmpeg when playing in transcode streaming mode
+  useEffect(() => {
+    if (engineMode !== 'transcode' || !localToken) return;
+    let cancelled = false;
+    fetch(`/__hdplayer_probe__/${localToken}`, {cache: 'no-store'})
+      .then((r) => r.json())
+      .then((info) => {
+        if (cancelled || !info?.ok) return;
+        const dur = Number(info.durationSec) || 0;
+        if (dur > 0) {
+          setTranscodeDurationSec(dur);
+          onDurationChange(dur);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [engineMode, localToken, onDurationChange]);
+
+  // Register custom seek handler for App.tsx when in FFmpeg transcode pipe mode
+  useEffect(() => {
+    if (!onRegisterSeekHandler) return;
+    if (engineMode !== 'transcode') {
+      onRegisterSeekHandler(null);
+      return;
+    }
+    onRegisterSeekHandler((targetTime: number) => {
+      const clamped =
+        transcodeDurationSec > 0
+          ? Math.max(0, Math.min(transcodeDurationSec - 0.5, targetTime))
+          : Math.max(0, targetTime);
+      setTranscodeOffsetSec(clamped);
+      setTranscodeGen((g) => g + 1);
+      onTimeUpdate(clamped);
+    });
+    return () => onRegisterSeekHandler(null);
+  }, [engineMode, transcodeDurationSec, onRegisterSeekHandler, onTimeUpdate]);
+
+  const handleInstallFfmpeg = useCallback(async () => {
+    if (!desktopBridge?.installFfmpeg || installingFfmpeg) return;
+    setInstallingFfmpeg(true);
+    setFfmpegInstallError(null);
+    setFfmpegProgress({percent: 0, phase: 'downloading'});
+    try {
+      const res = await desktopBridge.installFfmpeg();
+      if (!res?.ok) {
+        setFfmpegInstallError(res?.error || 'Không thể tải bộ giải mã mở rộng.');
+        return;
+      }
+      setFfmpegStatus({available: true, source: 'bundled'});
+      setTranscodeFailedMediaId(null);
+      onMediaError('');
+      if (media && isLocalDesktopFile) {
+        setTranscodeOffsetSec(0);
+        setTranscodeGen((g) => g + 1);
+        setEngineMode('transcode');
+      }
+    } finally {
+      setInstallingFfmpeg(false);
+    }
+  }, [desktopBridge, installingFfmpeg, media, isLocalDesktopFile, onMediaError]);
 
   // Track video viewport width for proportional subtitle scaling (compact window -> 4K fullscreen)
   useEffect(() => {
@@ -811,16 +1079,27 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
               <video
                 ref={videoRef}
-                src={effectiveMediaSrc}
+                src={engineMode === 'mpegts' ? undefined : effectiveMediaSrc}
                 autoPlay
                 preload="auto"
-                loop={isLooping}
+                loop={engineMode === 'transcode' ? false : isLooping}
                 playsInline
                 crossOrigin="anonymous"
                 onClick={onTogglePlay}
                 onDoubleClick={toggleFullscreen}
-                onEnded={onMediaEnded}
-                onTimeUpdate={(e) => onTimeUpdate(e.currentTarget.currentTime)}
+                onEnded={() => {
+                  if (engineMode === 'transcode' && isLooping) {
+                    setTranscodeOffsetSec(0);
+                    setTranscodeGen((g) => g + 1);
+                    onTimeUpdate(0);
+                    return;
+                  }
+                  onMediaEnded();
+                }}
+                onTimeUpdate={(e) => {
+                  const t = e.currentTarget.currentTime;
+                  onTimeUpdate(engineMode === 'transcode' ? transcodeOffsetSec + t : t);
+                }}
                 onLoadStart={(e) => {
                   const v = e.currentTarget;
                   v.volume = volume;
@@ -829,7 +1108,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 }}
                 onLoadedMetadata={(e) => {
                   const v = e.currentTarget;
-                  onDurationChange(v.duration || 0);
+                  if (engineMode !== 'transcode') {
+                    onDurationChange(v.duration || 0);
+                  } else if (transcodeDurationSec > 0) {
+                    onDurationChange(transcodeDurationSec);
+                  }
                   onMediaDimensions(v.videoWidth, v.videoHeight);
                   v.volume = volume;
                   v.muted = isMuted;
@@ -838,8 +1121,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 onPlay={() => onPlayStateChange(true)}
                 onPause={() => onPlayStateChange(false)}
                 onError={(e) => {
+                  if (engineMode === 'mpegts') {
+                    return;
+                  }
                   const err = e.currentTarget.error;
                   const canRetryAltMime =
+                    engineMode === 'native' &&
                     isLocalDesktopFile &&
                     altMimeMediaId !== media.id &&
                     altMimeEligibleExts.has(mediaExt) &&
@@ -850,20 +1137,42 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                     return;
                   }
 
+                  const canFallbackTranscode =
+                    engineMode === 'native' &&
+                    isLocalDesktopFile &&
+                    Boolean(ffmpegStatus?.available) &&
+                    transcodeFailedMediaId !== media.id;
+
+                  if (canFallbackTranscode) {
+                    onMediaError('');
+                    setEngineMode('transcode');
+                    return;
+                  }
+
+                  if (engineMode === 'transcode') {
+                    setTranscodeFailedMediaId(media.id);
+                  }
+
                   const extLabel = mediaExt ? `.${mediaExt.toUpperCase()}` : 'này';
                   let reason = '';
                   if (legacyContainerExts.has(mediaExt)) {
                     reason = `Định dạng ${extLabel} dùng bộ giải mã cũ (như Xvid/DivX/MPEG-2/VC-1/AC-3/DTS) mà nhân trình phát Chromium không tích hợp sẵn.`;
                   } else if (mediaExt === 'mkv' || mediaExt === 'mov' || mediaExt === 'mp4') {
-                    reason = `Tệp ${extLabel} có thể chứa luồng hình HEVC (H.265) / ProRes / 10-bit hoặc âm thanh AC-3/DTS chưa được Windows hỗ trợ sẵn (cần cài HEVC Video Extensions hoặc chuyển sang MP4 H.264/AAC).`;
+                    reason = `Tệp ${extLabel} có thể chứa luồng hình HEVC (H.265) / ProRes / 10-bit hoặc âm thanh AC-3/DTS chưa được Windows hỗ trợ sẵn.`;
                   } else if (err?.code === 2) {
                     reason = 'Lỗi đọc tệp từ ổ đĩa hoặc tệp bị khóa / di chuyển.';
                   } else {
                     reason = `Trình giải mã hệ thống chưa hỗ trợ codec bên trong tệp ${extLabel} (mã lỗi ${err?.code ?? '?'}).`;
                   }
-                  onMediaError(
-                    `${reason} Bạn có thể mở bằng trình phát mặc định của Windows hoặc chuyển sang MP4 (H.264/AAC).`
-                  );
+                  const hint =
+                    isLocalDesktopFile &&
+                    !ffmpegStatus?.available &&
+                    desktopBridge?.installFfmpeg
+                      ? ' Bấm "Tải bộ giải mã mở rộng" bên dưới (28 MB, chỉ tải 1 lần) để phát trực tiếp trong HD Player.'
+                      : isLocalDesktopFile && !ffmpegStatus?.available
+                      ? ' Hãy đóng gói lại bản .exe mới (v2.1.0) để bật bộ giải mã mở rộng cho AVI/WMV/MPEG-2/AC-3.'
+                      : ' Bạn có thể mở bằng trình phát mặc định của Windows.';
+                  onMediaError(`${reason}${hint}`);
                 }}
                 style={{
                   filter: isNeutralColorGrading ? 'none' : 'url(#hd-cinema-lut)',
@@ -1151,7 +1460,51 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   <p className="mt-2 text-xs leading-relaxed text-slate-300">
                     {mediaError}
                   </p>
+                  {installingFfmpeg && ffmpegProgress && (
+                    <div className="mt-3 space-y-1.5 text-left">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          style={{
+                            width: `${Math.min(100, Math.max(2, ffmpegProgress.percent))}%`,
+                            backgroundColor: 'var(--hd-accent)',
+                          }}
+                          className="h-full transition-all duration-150"
+                        />
+                      </div>
+                      <p className="text-[11px] font-mono-tabular text-slate-300 text-center">
+                        {ffmpegProgress.phase === 'verifying'
+                          ? 'Đang kiểm tra tệp giải nén...'
+                          : `Đang tải bộ giải mã mở rộng: ${ffmpegProgress.percent}%`}
+                      </p>
+                    </div>
+                  )}
+                  {ffmpegInstallError && (
+                    <p className="mt-2 text-[11px] text-rose-300">{ffmpegInstallError}</p>
+                  )}
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {isLocalDesktopFile &&
+                      !ffmpegStatus?.available &&
+                      desktopBridge?.installFfmpeg && (
+                        <button
+                          type="button"
+                          disabled={installingFfmpeg}
+                          onClick={handleInstallFfmpeg}
+                          style={{
+                            backgroundColor: 'var(--hd-accent)',
+                            color: 'var(--hd-accent-contrast)',
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                        >
+                          {installingFfmpeg ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            Tải bộ giải mã mở rộng ({ffmpegStatus?.downloadSizeMb || 28.2} MB)
+                          </span>
+                        </button>
+                      )}
                     {isLocalDesktopFile && desktopBridge?.openExternalPlayer && (
                       <button
                         type="button"
@@ -1162,11 +1515,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                               .catch(() => undefined);
                           }
                         }}
-                        style={{
-                          backgroundColor: 'var(--hd-accent)',
-                          color: 'var(--hd-accent-contrast)',
-                        }}
-                        className="rounded-lg px-4 py-2 text-xs font-semibold hover:brightness-110 cursor-pointer"
+                        className="rounded-lg bg-white/10 px-4 py-2 text-xs font-medium text-white hover:bg-white/15 cursor-pointer"
                       >
                         Mở bằng Windows Player
                       </button>

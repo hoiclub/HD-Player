@@ -1,9 +1,20 @@
 const {app, BrowserWindow, dialog, ipcMain, powerSaveBlocker, screen, session, shell} = require('electron');
+const {execFile, spawn} = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const path = require('path');
+const zlib = require('zlib');
+
+const FFMPEG_DOWNLOAD_URL =
+  'https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64.gz';
+const FFMPEG_DOWNLOAD_MB = 28.2;
+const FFMPEG_MIN_UNCOMPRESSED_BYTES = 40 * 1024 * 1024;
+const activeTranscodeProcs = new Set();
+const mediaProbeCache = new Map();
+let cachedFfmpegPath = undefined;
+let ffmpegInstallInProgress = false;
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
@@ -691,15 +702,417 @@ function sendFileWithRange(req, res, filePath, contentType, knownStat = null, ca
   stream.pipe(res);
 }
 
+function getUserFfmpegPath() {
+  const exeName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  return path.join(app.getPath('userData'), 'ffmpeg', exeName);
+}
+
+function findFfmpegBinarySyncOrPath(callback) {
+  if (cachedFfmpegPath !== undefined) {
+    callback(cachedFfmpegPath);
+    return;
+  }
+
+  const candidates = [getUserFfmpegPath()];
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const userProfile = process.env.USERPROFILE || '';
+    if (localAppData) {
+      candidates.push(path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'));
+    }
+    if (userProfile) {
+      candidates.push(path.join(userProfile, 'scoop', 'shims', 'ffmpeg.exe'));
+    }
+    candidates.push(
+      path.join(programFiles, 'ffmpeg', 'bin', 'ffmpeg.exe'),
+      'C:\\ffmpeg\\bin\\ffmpeg.exe'
+    );
+  } else {
+    candidates.push('/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg');
+  }
+
+  for (const cand of candidates) {
+    try {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+        cachedFfmpegPath = {path: cand, source: cand === getUserFfmpegPath() ? 'bundled' : 'system'};
+        callback(cachedFfmpegPath);
+        return;
+      }
+    } catch {
+      // Skip unreadable path
+    }
+  }
+
+  const lookupCmd = process.platform === 'win32' ? 'where' : 'which';
+  execFile(lookupCmd, ['ffmpeg'], {windowsHide: true, timeout: 3000}, (err, stdout) => {
+    if (!err && stdout) {
+      const firstLine = String(stdout)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean);
+      if (firstLine && fs.existsSync(firstLine)) {
+        cachedFfmpegPath = {path: firstLine, source: 'system'};
+        callback(cachedFfmpegPath);
+        return;
+      }
+    }
+    cachedFfmpegPath = null;
+    callback(null);
+  });
+}
+
+function findFfmpegBinary() {
+  return new Promise((resolve) => findFfmpegBinarySyncOrPath(resolve));
+}
+
+function killAllTranscodeProcs() {
+  for (const proc of activeTranscodeProcs) {
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      try {
+        proc.kill();
+      } catch {
+        // Already exited
+      }
+    }
+  }
+  activeTranscodeProcs.clear();
+}
+
+function probeMediaWithFfmpeg(ffmpegPath, filePath, stat) {
+  const cacheKey = `${filePath}|${stat.size}|${stat.mtimeMs}`;
+  const cached = mediaProbeCache.get(cacheKey);
+  if (cached) return Promise.resolve(cached);
+
+  return new Promise((resolve) => {
+    let stderr = '';
+    const proc = spawn(ffmpegPath, ['-hide_banner', '-i', filePath], {
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {
+        // Ignore
+      }
+    }, 8000);
+
+    proc.stderr.on('data', (chunk) => {
+      if (stderr.length < 32768) {
+        stderr += chunk.toString('utf8');
+      }
+    });
+
+    const finalize = () => {
+      clearTimeout(timer);
+      const durMatch = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+      const durationSec = durMatch
+        ? parseInt(durMatch[1], 10) * 3600 +
+          parseInt(durMatch[2], 10) * 60 +
+          parseFloat(durMatch[3])
+        : 0;
+      const vMatch = /Stream\s+#\d+:\d+[^:]*:\s*Video:\s*([a-zA-Z0-9_]+)/.exec(stderr);
+      const aMatch = /Stream\s+#\d+:\d+[^:]*:\s*Audio:\s*([a-zA-Z0-9_]+)/.exec(stderr);
+      const videoCodec = vMatch ? vMatch[1].toLowerCase() : '';
+      const audioCodec = aMatch ? aMatch[1].toLowerCase() : '';
+      const hasVideo = Boolean(videoCodec);
+      const hasAudio = Boolean(audioCodec);
+      const canCopyVideo = hasVideo && videoCodec === 'h264';
+      const canCopyAudio = hasAudio && audioCodec === 'aac';
+
+      const info = {
+        ok: true,
+        durationSec,
+        videoCodec,
+        audioCodec,
+        hasVideo,
+        hasAudio,
+        canCopyVideo,
+        canCopyAudio,
+      };
+      if (mediaProbeCache.size > 120) {
+        const oldestKey = mediaProbeCache.keys().next().value;
+        if (oldestKey) mediaProbeCache.delete(oldestKey);
+      }
+      mediaProbeCache.set(cacheKey, info);
+      resolve(info);
+    };
+
+    proc.on('error', () => {
+      clearTimeout(timer);
+      resolve({
+        ok: false,
+        durationSec: 0,
+        videoCodec: '',
+        audioCodec: '',
+        hasVideo: true,
+        hasAudio: true,
+        canCopyVideo: false,
+        canCopyAudio: false,
+      });
+    });
+    proc.on('close', finalize);
+  });
+}
+
+function downloadAndGunzipToFile(urlStr, destPartPath, onProgress, redirectLeft = 5) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      reject(new Error('URL tải bộ giải mã không hợp lệ.'));
+      return;
+    }
+    if (parsed.protocol !== 'https:') {
+      reject(new Error('Chỉ hỗ trợ tải bộ giải mã qua HTTPS.'));
+      return;
+    }
+    const req = https.get(
+      parsed,
+      {
+        headers: {'User-Agent': `HD-Player/${app.getVersion()}`},
+        timeout: 60000,
+      },
+      (res) => {
+        if (
+          res.statusCode >= 300 &&
+          res.statusCode < 400 &&
+          res.headers.location &&
+          redirectLeft > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          resolve(downloadAndGunzipToFile(nextUrl, destPartPath, onProgress, redirectLeft - 1));
+          return;
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`Máy chủ trả về mã HTTP ${res.statusCode}`));
+          return;
+        }
+
+        const totalBytes = parseInt(res.headers['content-length'] || '0', 10) || Math.round(FFMPEG_DOWNLOAD_MB * 1024 * 1024);
+        let bytesDownloaded = 0;
+        let lastEmit = 0;
+
+        const gunzip = zlib.createGunzip();
+        const fileStream = fs.createWriteStream(destPartPath);
+
+        const fail = (err) => {
+          try {
+            res.destroy();
+          } catch {
+            // Ignore
+          }
+          try {
+            fileStream.destroy();
+          } catch {
+            // Ignore
+          }
+          reject(err);
+        };
+
+        res.on('data', (chunk) => {
+          bytesDownloaded += chunk.length;
+          const now = Date.now();
+          if (now - lastEmit >= 160) {
+            lastEmit = now;
+            onProgress({
+              bytesDownloaded,
+              totalBytes,
+              percent: Math.min(99, Math.round((bytesDownloaded / Math.max(1, totalBytes)) * 100)),
+              phase: 'downloading',
+            });
+          }
+        });
+        res.on('error', fail);
+        gunzip.on('error', fail);
+        fileStream.on('error', fail);
+        fileStream.on('finish', () => resolve({bytesDownloaded, totalBytes}));
+
+        res.pipe(gunzip).pipe(fileStream);
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Kết nối tải bộ giải mã quá thời gian chờ.'));
+    });
+    req.on('error', reject);
+  });
+}
+
 function startLocalServer() {
   const server = http.createServer((req, res) => {
     const [rawUrl, rawQuery = ''] = (req.url || '/').split('?');
-    const useAltMime = new URLSearchParams(rawQuery).get('altMime') === '1';
+    const queryParams = new URLSearchParams(rawQuery);
+    const useAltMime = queryParams.get('altMime') === '1';
     let decodedPath = '/';
     try {
       decodedPath = decodeURIComponent(rawUrl);
     } catch {
       decodedPath = '/';
+    }
+
+    // Probe local media metadata & codecs using FFmpeg (no ffprobe binary required)
+    if (decodedPath.startsWith('/__hdplayer_probe__/')) {
+      const token = decodedPath.slice('/__hdplayer_probe__/'.length);
+      const targetFile = allowedLaunchFiles.get(token);
+      if (!targetFile) {
+        res.writeHead(404, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({ok: false, error: 'Not found'}));
+        return;
+      }
+      Promise.all([findFfmpegBinary(), fs.promises.stat(targetFile)])
+        .then(async ([ff, st]) => {
+          if (!ff || !st.isFile()) {
+            res.writeHead(200, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
+            res.end(JSON.stringify({ok: false, ffmpegMissing: !ff}));
+            return;
+          }
+          const info = await probeMediaWithFfmpeg(ff.path, targetFile, st);
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'credentialless',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+          });
+          res.end(JSON.stringify(info));
+        })
+        .catch(() => {
+          res.writeHead(500, {'Content-Type': 'application/json'});
+          res.end(JSON.stringify({ok: false}));
+        });
+      return;
+    }
+
+    // Stream any unsupported container/codec (AVI, WMV, MPG, VOB, RMVB, MPEG-2 TS, AC-3/DTS) via FFmpeg -> fragmented MP4
+    if (decodedPath.startsWith('/__hdplayer_transcode__/')) {
+      const token = decodedPath.slice('/__hdplayer_transcode__/'.length);
+      const targetFile = allowedLaunchFiles.get(token);
+      if (!targetFile) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      const startSec = Math.max(0, parseFloat(queryParams.get('start') || '0') || 0);
+
+      Promise.all([findFfmpegBinary(), fs.promises.stat(targetFile)])
+        .then(async ([ff, st]) => {
+          if (!ff || !st.isFile()) {
+            res.writeHead(ff ? 404 : 503);
+            res.end(ff ? 'Not found' : 'FFmpeg not installed');
+            return;
+          }
+
+          const probe = await probeMediaWithFfmpeg(ff.path, targetFile, st);
+          if (req.destroyed || res.destroyed) return;
+
+          const args = ['-hide_banner', '-loglevel', 'error'];
+          if (startSec > 0.05) {
+            args.push('-ss', startSec.toFixed(2));
+          }
+          args.push('-i', targetFile);
+
+          const isAudioOnly = !probe.hasVideo && probe.hasAudio;
+          if (probe.hasVideo) {
+            args.push('-map', '0:v:0');
+            if (probe.canCopyVideo) {
+              args.push('-c:v', 'copy');
+            } else {
+              args.push(
+                '-c:v',
+                'libx264',
+                '-preset',
+                'ultrafast',
+                '-crf',
+                '23',
+                '-pix_fmt',
+                'yuv420p',
+                '-tune',
+                'zerolatency'
+              );
+            }
+          } else {
+            args.push('-vn');
+          }
+
+          if (probe.hasAudio) {
+            args.push('-map', '0:a:0');
+            if (probe.canCopyAudio) {
+              args.push('-c:a', 'copy');
+            } else {
+              args.push('-c:a', 'aac', '-b:a', '192k', '-ac', '2');
+            }
+          } else {
+            args.push('-an');
+          }
+
+          args.push(
+            '-avoid_negative_ts',
+            'make_zero',
+            '-f',
+            'mp4',
+            '-movflags',
+            'frag_keyframe+empty_moov+default_base_moof',
+            '-flush_packets',
+            '1',
+            'pipe:1'
+          );
+
+          const proc = spawn(ff.path, args, {
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          });
+          activeTranscodeProcs.add(proc);
+
+          let cleaned = false;
+          const cleanupProc = () => {
+            if (cleaned) return;
+            cleaned = true;
+            activeTranscodeProcs.delete(proc);
+            try {
+              proc.kill('SIGKILL');
+            } catch {
+              try {
+                proc.kill();
+              } catch {
+                // Already exited
+              }
+            }
+          };
+
+          res.writeHead(200, {
+            'Content-Type': isAudioOnly ? 'audio/mp4' : 'video/mp4',
+            'Cache-Control': 'no-store',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'credentialless',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+          });
+
+          req.on('close', cleanupProc);
+          res.on('close', cleanupProc);
+          proc.stdout.on('error', cleanupProc);
+          proc.on('error', () => {
+            cleanupProc();
+            if (!res.writableEnded) res.end();
+          });
+          proc.on('close', () => {
+            cleaned = true;
+            activeTranscodeProcs.delete(proc);
+            if (!res.writableEnded) res.end();
+          });
+          proc.stdout.pipe(res);
+        })
+        .catch(() => {
+          if (!res.headersSent) res.writeHead(500);
+          if (!res.writableEnded) res.end();
+        });
+      return;
     }
 
     // Serve explicitly launched Windows Explorer media files via single-session allowlist token
@@ -1198,6 +1611,73 @@ if (!gotSingleInstanceLock) {
       }
     });
 
+    ipcMain.handle('hd:get-ffmpeg-status', async () => {
+      const ff = await findFfmpegBinary();
+      return {
+        available: Boolean(ff),
+        source: ff ? ff.source : null,
+        downloadSizeMb: FFMPEG_DOWNLOAD_MB,
+      };
+    });
+
+    ipcMain.handle('hd:install-ffmpeg', async () => {
+      if (process.platform !== 'win32') {
+        return {
+          ok: false,
+          error: 'Tự động tải bộ giải mã chỉ hỗ trợ Windows 64-bit. Vui lòng cài ffmpeg trên hệ thống.',
+        };
+      }
+      if (ffmpegInstallInProgress) {
+        return {ok: false, error: 'Đang tải bộ giải mã mở rộng...'};
+      }
+      ffmpegInstallInProgress = true;
+      const targetPath = getUserFfmpegPath();
+      const targetDir = path.dirname(targetPath);
+      const partPath = `${targetPath}.part`;
+      try {
+        fs.mkdirSync(targetDir, {recursive: true});
+        fs.rmSync(partPath, {force: true});
+        await downloadAndGunzipToFile(FFMPEG_DOWNLOAD_URL, partPath, (progress) => {
+          mainWindow?.webContents.send('hd:ffmpeg-progress', progress);
+        });
+        mainWindow?.webContents.send('hd:ffmpeg-progress', {
+          bytesDownloaded: Math.round(FFMPEG_DOWNLOAD_MB * 1024 * 1024),
+          totalBytes: Math.round(FFMPEG_DOWNLOAD_MB * 1024 * 1024),
+          percent: 99,
+          phase: 'verifying',
+        });
+        const st = fs.statSync(partPath);
+        if (st.size < FFMPEG_MIN_UNCOMPRESSED_BYTES) {
+          throw new Error('Tệp tải về bị thiếu dữ liệu.');
+        }
+        const fd = fs.openSync(partPath, 'r');
+        const sig = Buffer.alloc(2);
+        fs.readSync(fd, sig, 0, 2, 0);
+        fs.closeSync(fd);
+        if (sig[0] !== 0x4d || sig[1] !== 0x5a) {
+          throw new Error('Tệp giải nén không phải ứng dụng Windows hợp lệ.');
+        }
+        fs.rmSync(targetPath, {force: true});
+        fs.renameSync(partPath, targetPath);
+        cachedFfmpegPath = {path: targetPath, source: 'bundled'};
+        mainWindow?.webContents.send('hd:ffmpeg-progress', {
+          bytesDownloaded: Math.round(FFMPEG_DOWNLOAD_MB * 1024 * 1024),
+          totalBytes: Math.round(FFMPEG_DOWNLOAD_MB * 1024 * 1024),
+          percent: 100,
+          phase: 'done',
+        });
+        return {ok: true};
+      } catch (err) {
+        fs.rmSync(partPath, {force: true});
+        return {
+          ok: false,
+          error: `Tải bộ giải mã thất bại (${err instanceof Error ? err.message : String(err)}).`,
+        };
+      } finally {
+        ffmpegInstallInProgress = false;
+      }
+    });
+
     const windowReloadTimer = () => {
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1210,7 +1690,12 @@ if (!gotSingleInstanceLock) {
     createWindow(baseUrl);
   });
 
+  app.on('before-quit', () => {
+    killAllTranscodeProcs();
+  });
+
   app.on('window-all-closed', () => {
+    killAllTranscodeProcs();
     if (powerSaveId !== null && powerSaveBlocker.isStarted(powerSaveId)) {
       powerSaveBlocker.stop(powerSaveId);
       powerSaveId = null;

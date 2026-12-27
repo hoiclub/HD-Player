@@ -214,6 +214,7 @@ export default function App() {
   const lastProgressIntRef = useRef<number>(-1);
   const activeMediaIdRef = useRef<string | null>(null);
   const currentTimeRef = useRef<number>(0);
+  const transcodeSeekHandlerRef = useRef<((time: number) => void) | null>(null);
   const whisperStateRef = useRef<WhisperEngineState>('unloaded');
 
   const pendingTranslateResolverRef = useRef<
@@ -2069,10 +2070,14 @@ export default function App() {
 
   const seekTo = useCallback(
     (time: number) => {
-      const video = videoRef.current;
-      if (!video) return;
       const nextTime = Math.max(0, time);
-      video.currentTime = nextTime;
+      if (transcodeSeekHandlerRef.current) {
+        transcodeSeekHandlerRef.current(nextTime);
+      } else {
+        const video = videoRef.current;
+        if (!video) return;
+        video.currentTime = nextTime;
+      }
       setCurrentTime(nextTime);
       speechChunksRef.current = [];
       speechStartTimeRef.current = null;
@@ -2084,6 +2089,13 @@ export default function App() {
       }
     },
     [pumpLookahead]
+  );
+
+  const handleRegisterSeekHandler = useCallback(
+    (handler: ((time: number) => void) | null) => {
+      transcodeSeekHandlerRef.current = handler;
+    },
+    []
   );
 
   const handleVolumeChange = useCallback(
@@ -2510,6 +2522,7 @@ export default function App() {
             activeTab={activeTab}
             isPanelOpen={isPanelOpen}
             onToggleTab={handleTabToggle}
+            onRegisterSeekHandler={handleRegisterSeekHandler}
           />
         </section>
 

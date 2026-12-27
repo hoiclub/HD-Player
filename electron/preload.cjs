@@ -31,4 +31,12 @@ contextBridge.exposeInMainWorld('hdDesktop', {
   quitApp: () => {
     ipcRenderer.send('hd:quit-app');
   },
+  getFfmpegStatus: () => ipcRenderer.invoke('hd:get-ffmpeg-status'),
+  installFfmpeg: () => ipcRenderer.invoke('hd:install-ffmpeg'),
+  onFfmpegProgress: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, info) => callback(info);
+    ipcRenderer.on('hd:ffmpeg-progress', handler);
+    return () => ipcRenderer.removeListener('hd:ffmpeg-progress', handler);
+  },
 });
