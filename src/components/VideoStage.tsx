@@ -731,13 +731,40 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     video.playbackRate = playbackRate;
   }, [videoRef, media?.id, media?.url, volume, isMuted, playbackRate]);
 
+  const hasMediaRef = useRef(Boolean(media));
+  hasMediaRef.current = Boolean(media);
+  const mediaErrorRef = useRef(mediaError);
+  mediaErrorRef.current = mediaError;
+  const onVolumeChangeRef = useRef(onVolumeChange);
+  onVolumeChangeRef.current = onVolumeChange;
+
+  // Clear volume OSD when switching/closing media or on error, and cancel timer only on unmount
+  useEffect(() => {
+    if (!media?.id || mediaError) {
+      if (volumeOsdTimerRef.current) {
+        window.clearTimeout(volumeOsdTimerRef.current);
+        volumeOsdTimerRef.current = null;
+      }
+      setVolumeOsd(null);
+    }
+  }, [media?.id, mediaError]);
+
+  useEffect(() => {
+    return () => {
+      if (volumeOsdTimerRef.current) {
+        window.clearTimeout(volumeOsdTimerRef.current);
+        volumeOsdTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Mouse wheel on video viewport adjusts volume smoothly (non-passive to stop page scroll)
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
 
     const handleWheel = (e: WheelEvent) => {
-      if (!media || mediaError) return;
+      if (!hasMediaRef.current || mediaErrorRef.current) return;
       e.preventDefault();
       if (e.deltaY === 0) return;
 
@@ -746,12 +773,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       const step = e.deltaY < 0 ? 0.05 : -0.05;
       const next = Math.min(1, Math.max(0, Math.round((base + step) * 100) / 100));
 
-      onVolumeChange(next);
+      onVolumeChangeRef.current(next);
       setVolumeOsd(Math.round(next * 100));
       if (volumeOsdTimerRef.current) {
         window.clearTimeout(volumeOsdTimerRef.current);
       }
       volumeOsdTimerRef.current = window.setTimeout(() => {
+        volumeOsdTimerRef.current = null;
         setVolumeOsd(null);
       }, 1100);
     };
@@ -759,11 +787,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     viewport.addEventListener('wheel', handleWheel, {passive: false});
     return () => {
       viewport.removeEventListener('wheel', handleWheel);
-      if (volumeOsdTimerRef.current) {
-        window.clearTimeout(volumeOsdTimerRef.current);
-      }
     };
-  }, [media, mediaError, onVolumeChange]);
+  }, []);
 
   const sharpenLevelRef = useRef(sharpenLevel);
   sharpenLevelRef.current = sharpenLevel;
@@ -1393,6 +1418,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   overTopBarRef.current = true;
                   setTopBarVisible(true);
                   setCursorHidden(false);
+                  scheduleFullscreenIdleHide();
                 }}
                 onMouseLeave={() => {
                   overTopBarRef.current = false;
@@ -1672,6 +1698,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             overBottomBarRef.current = true;
             setBottomBarVisible(true);
             setCursorHidden(false);
+            scheduleFullscreenIdleHide();
           }
         }}
         onMouseLeave={() => {
@@ -1797,12 +1824,31 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             isFullscreen ? 'mt-1' : ''
           }`}
         >
-          {/* Left: Back, Play, Next, Seek & Timecode */}
-          <div
-            className={`flex items-center gap-0.5 @[560px]:gap-1 min-w-0 ${
-              !media ? 'opacity-45 pointer-events-none' : ''
-            }`}
-          >
+          {/* Left: Open File (windowed) + Back, Play, Next, Seek & Timecode */}
+          <div className="flex items-center gap-0.5 @[560px]:gap-1 min-w-0">
+            {!isFullscreen && (
+              <div className="flex items-center pr-1.5 mr-0.5 border-r border-[var(--hd-border)] shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenFilePicker}
+                  title="Mở tệp video hoặc âm thanh (Ctrl+O)"
+                  style={{
+                    backgroundColor: 'var(--hd-accent)',
+                    color: 'var(--hd-accent-contrast)',
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold whitespace-nowrap shrink-0 hover:brightness-110 transition cursor-pointer"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden @[480px]:inline">Mở tệp</span>
+                </button>
+              </div>
+            )}
+
+            <div
+              className={`flex items-center gap-0.5 @[560px]:gap-1 min-w-0 ${
+                !media ? 'opacity-45 pointer-events-none' : ''
+              }`}
+            >
             <button
               type="button"
               onClick={onPrev}
@@ -1903,7 +1949,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 max={1}
                 step={0.02}
                 value={isMuted ? 0 : volume}
-                onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
+                onChange={(e) => {
+                  onVolumeChange(parseFloat(e.target.value));
+                  if (isFullscreen) scheduleFullscreenIdleHide();
+                }}
                 aria-label="Âm lượng"
                 className={`hd-slider ${
                   isFullscreen ? 'w-12 @[560px]:w-14' : 'w-10 @[480px]:w-14 @[680px]:w-20'
@@ -1918,6 +1967,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   aria-label="Phổ tần âm thanh thời gian thực"
                 />
               )}
+            </div>
             </div>
           </div>
 

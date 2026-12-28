@@ -61,7 +61,7 @@ echo.
 echo ============================================================
 echo   HOAN TAT! Da tao file .exe gon nhe thanh cong!
 echo   Thu muc chua file: %~dp0release
-echo   - HD-Player-Setup-2.1.1-win64.exe (Bo cai dat Windows 11 moi nhat)
+echo   - HD-Player-Setup-2.1.2-win64.exe (Bo cai dat Windows 11 moi nhat)
 echo ============================================================
 echo.
 if exist "%~dp0release" start "" "%~dp0release"

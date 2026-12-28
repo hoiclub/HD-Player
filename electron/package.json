@@ -1,7 +1,7 @@
 {
   "name": "hd-player",
   "productName": "HD Player",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Trình phát đa phương tiện Windows 11 64-bit hoạt động offline với bộ lọc màu điện ảnh và tạo phụ đề thời gian thực.",
   "author": "HD Player",
   "main": "main.cjs",

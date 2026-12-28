@@ -1,8 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {
-  FolderOpen,
-  PanelRightClose,
-} from 'lucide-react';
+import {PanelRightClose} from 'lucide-react';
 import {ColorGradingPanel} from './components/ColorGradingPanel';
 import {PlaylistPanel} from './components/PlaylistPanel';
 import {SubtitleStudioPanel} from './components/SubtitleStudioPanel';
@@ -2401,35 +2398,6 @@ export default function App() {
         }}
       />
 
-      {/* Minimal Title & File Action Bar */}
-      <header className="win11-drag shrink-0 z-30 flex items-center justify-between gap-3 border-b border-[var(--hd-border)] bg-[var(--hd-bg-surface)] px-3 py-1">
-        <div className="win11-no-drag flex items-center gap-2 min-w-0 flex-1">
-          <VintageReelIcon size={20} className="shrink-0" />
-          <span
-            title={activeMedia ? activeMedia.name : 'HD Player'}
-            className="font-display text-xs sm:text-[13px] font-semibold tracking-tight text-[var(--hd-text-primary)] truncate"
-          >
-            {activeMedia ? activeMedia.name : 'HD Player'}
-          </span>
-        </div>
-
-        <div className="win11-no-drag flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleOpenFilePicker}
-            style={{
-              backgroundColor: 'var(--hd-accent)',
-              color: 'var(--hd-accent-contrast)',
-              borderRadius: 'var(--hd-radius)',
-            }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 hover:brightness-110 transition cursor-pointer"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            Mở tệp
-          </button>
-        </div>
-      </header>
-
       {/* Main Seamless Split Workspace */}
       <main className="flex flex-1 flex-col lg:flex-row w-full min-h-0 overflow-hidden bg-black">
         {/* Primary Cinema Viewport */}
@@ -2497,9 +2465,13 @@ export default function App() {
             onDurationChange={(dur) => {
               setDuration(dur);
               if (activeMediaId) {
-                setPlaylist((prev) =>
-                  prev.map((p) => (p.id === activeMediaId ? {...p, duration: dur} : p))
-                );
+                setPlaylist((prev) => {
+                  const idx = prev.findIndex((p) => p.id === activeMediaId);
+                  if (idx === -1 || prev[idx].duration === dur) return prev;
+                  const next = prev.slice();
+                  next[idx] = {...prev[idx], duration: dur};
+                  return next;
+                });
               }
             }}
             onPlayStateChange={(playing) => {
@@ -2510,11 +2482,18 @@ export default function App() {
             }}
             onMediaDimensions={(w, h) => {
               if (activeMediaId && w > 0 && h > 0) {
-                setPlaylist((prev) =>
-                  prev.map((p) =>
-                    p.id === activeMediaId ? {...p, width: w, height: h} : p
-                  )
-                );
+                setPlaylist((prev) => {
+                  const idx = prev.findIndex((p) => p.id === activeMediaId);
+                  if (
+                    idx === -1 ||
+                    (prev[idx].width === w && prev[idx].height === h)
+                  ) {
+                    return prev;
+                  }
+                  const next = prev.slice();
+                  next[idx] = {...prev[idx], width: w, height: h};
+                  return next;
+                });
               }
             }}
             onMediaError={setMediaError}
